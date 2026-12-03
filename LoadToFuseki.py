@@ -68,6 +68,40 @@ def data_url(base_url: str, dataset: str, graph: str | None = None) -> str:
     return url
 
 
+def clear_target(
+    session: requests.Session, base_url: str, dataset: str, graph: str | None,
+    clear_all: bool, dry_run: bool,
+) -> None:
+    if clear_all:
+        url = f"{base_url.rstrip('/')}/{dataset.strip('/')}/update"
+        operation = "CLEAR ALL"
+        print(f"  POST {url}  update={operation}")
+    else:
+        url = data_url(base_url, dataset, graph)
+        if not graph:
+            url += "?default"
+        print(f"  DELETE {url}")
+
+    if dry_run:
+        return
+
+    try:
+        if clear_all:
+            response = session.post(
+                url, data={"update": operation}, timeout=60, allow_redirects=False
+            )
+        else:
+            response = session.delete(url, timeout=60, allow_redirects=False)
+    except requests.RequestException as exc:
+        raise SystemExit(f"Failed to clear Fuseki data: {exc}") from exc
+
+    if not 200 <= response.status_code < 300:
+        raise SystemExit(
+            f"Failed to clear Fuseki data: HTTP {response.status_code}: "
+            f"{response.text[:200]}"
+        )
+
+
 def resolve_credentials(
     username: str | None, password: str | None
 ) -> tuple[str | None, str | None]:
@@ -196,15 +230,58 @@ def main() -> None:
         action="store_true",
         help="Print what would be posted without sending",
     )
+    clear_options = parser.add_mutually_exclusive_group()
+    clear_options.add_argument(
+        "--clear-target", action="store_true",
+        help="Clear the graph being loaded before importing",
+    )
+    clear_options.add_argument(
+        "--clear-all", action="store_true",
+        help="Clear all graphs in the dataset before importing",
+    )
     args = parser.parse_args()
 
     if not args.dataset:
         parser.error("dataset name is required (-d / --dataset or FUSEKI_DATASET)")
 
-    username, password = resolve_credentials(args.username, args.password)
+    clearing = args.clear_target or args.clear_all
+    if clearing:
+        missing_paths = [path for path in args.paths if not path.exists()]
+        if missing_paths:
+            raise SystemExit(
+                "Cannot clear: input paths not found: "
+                + ", ".join(str(path) for path in missing_paths)
+            )
+        invalid_paths = [
+            path for path in args.paths
+            if not path.is_dir() and not (path.is_file() and path.suffix.lower() == ".rdf")
+        ]
+        if invalid_paths:
+            raise SystemExit(
+                "Cannot clear: inputs must be directories or RDF files: "
+                + ", ".join(str(path) for path in invalid_paths)
+            )
+        empty_dirs = [
+            path for path in args.paths
+            if path.is_dir() and not any(path.rglob("*.rdf"))
+        ]
+        if empty_dirs:
+            raise SystemExit(
+                "Cannot clear: no RDF files found in: "
+                + ", ".join(str(path) for path in empty_dirs)
+            )
     files = collect_files(args.paths)
     if not files:
         raise SystemExit("No RDF files found.")
+    if clearing:
+        for path in files:
+            try:
+                with path.open("rb"):
+                    pass
+            except OSError as exc:
+                raise SystemExit(f"Cannot clear: cannot read {path}: {exc}") from exc
+
+    username, password = resolve_credentials(args.username, args.password)
 
     url = data_url(args.base_url, args.dataset, args.graph)
     total = len(files)
@@ -217,11 +294,29 @@ def main() -> None:
     print(f"Retries: {args.retries} on HTTP 5xx")
     print()
 
+    if clearing:
+        scope = "ALL graphs in the dataset" if args.clear_all else (
+            f"named graph {args.graph}" if args.graph else "the default graph"
+        )
+        print(f"WARNING: This will clear {scope} before loading.")
+        if not args.dry_run:
+            try:
+                confirmation = input("Type CLEAR to continue: ")
+            except EOFError:
+                raise SystemExit("Clear cancelled: confirmation was not provided.")
+            if confirmation != "CLEAR":
+                raise SystemExit("Clear cancelled; no data was changed.")
+
     ok = 0
     fail = 0
     start = time.monotonic()
 
     with make_session(username, password) as session:
+        if clearing:
+            clear_target(
+                session, args.base_url, args.dataset, args.graph,
+                args.clear_all, args.dry_run,
+            )
         for i, path in enumerate(files, start=1):
             pct = i * 100 // total
             elapsed = time.monotonic() - start
