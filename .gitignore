@@ -8,6 +8,7 @@ rdf/*.zip
 graphdb.env
 fuseki.env
 rdf_archive/
+links/*.csv
 
 
 # Byte-compiled / optimized / DLL files
