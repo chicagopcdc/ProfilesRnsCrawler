@@ -3,6 +3,7 @@
 
 # *.csv
 *.rdf
+rdf/*.zip
 .vscode/
 graphdb.env
 fuseki.env
