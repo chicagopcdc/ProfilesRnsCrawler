@@ -1,24 +1,22 @@
 """
-Detect and remove RDF files containing invalid IRIs.
+Detect and remove RDF files that are not fit to load (parse errors, invalid IRIs, no triples).
 
-This script scans a directory of RDF files (e.g., rdf/rush, rdf/uchicago),
-attempts to parse each one using rdflib, and detects invalid IRIs (e.g.,
-malformed URIs, IRIs with spaces or illegal characters). Files that fail
-to parse or contain invalid IRIs are logged and optionally removed.
+The crawler (GetProfiles.py) already runs the same checks on every download; this script is for
+files already on disk (older crawls). It scans a directory of RDF files (e.g., rdf/rush,
+rdf/uchicago) with rdf_validation.rdf_problem, logs each bad file and why, and removes it only
+with --delete.
 """
 
 import argparse
 import logging
 import os
-import re
 import sys
 from pathlib import Path
 
 try:
-    from rdflib import Graph
-    from rdflib.exceptions import ParserError
+    from rdf_validation import rdf_problem
 except ImportError:
-    print("rdflib is required. Install it with: pip install rdflib")
+    print("rdflib is required. Install it with: pip install -r requirements.txt")
     sys.exit(1)
 
 
@@ -35,52 +33,17 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Basic pattern to catch obviously invalid IRIs (spaces, unescaped braces, etc.)
-INVALID_IRI_PATTERN = re.compile(r"[<>\"{}|\\^`\s]")
-
-
 def find_rdf_files(root_dir: Path, pattern: str = "*.rdf") -> list[Path]:
     """Recursively find all RDF files under root_dir."""
     return list(root_dir.rglob(pattern))
 
 
 def contains_invalid_iri(file_path: Path) -> bool:
-    """
-    Check whether an RDF file contains invalid IRIs.
-
-    Returns True if the file fails to parse due to bad IRIs,
-    or if raw text scanning detects suspicious IRI patterns.
-    """
-    # First attempt: try parsing with rdflib, which will raise on malformed IRIs.
-    graph = Graph()
-    try:
-        graph.parse(str(file_path), format="xml")
-    except ParserError as e:
-        logger.warning(f"ParserError in {file_path}: {e}")
-        return True
-    except Exception as e:
-        # Catches SAXParseException, ValueError from bad URIs, etc.
-        logger.warning(f"Failed to parse {file_path}: {e}")
-        return True
-
-    # Second attempt: scan raw content for suspicious IRI patterns
-    # within rdf:about / rdf:resource attributes.
-    try:
-        text = file_path.read_text(encoding="utf-8", errors="ignore")
-    except Exception as e:
-        logger.warning(f"Could not read {file_path} for IRI scan: {e}")
-        return True
-
-    iri_attr_pattern = re.compile(
-        r'(?:rdf:about|rdf:resource)\s*=\s*"([^"]*)"'
-    )
-    for match in iri_attr_pattern.finditer(text):
-        iri = match.group(1)
-        if INVALID_IRI_PATTERN.search(iri):
-            logger.warning(f"Invalid IRI found in {file_path}: {iri}")
-            return True
-
-    return False
+    """Whether the file is not loadable RDF/XML (see rdf_validation.rdf_problem); logs why."""
+    problem = rdf_problem(file_path)
+    if problem:
+        logger.warning(f"{file_path}: {problem}")
+    return problem is not None
 
 
 def process_files(root_dir: Path, dry_run: bool = True) -> None:

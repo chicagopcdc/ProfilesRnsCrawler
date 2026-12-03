@@ -5,9 +5,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
-    echo "Usage: $0 {rush|uchicago}" >&2
+    echo "Usage: $0 [--resume] {rush|uchicago}" >&2
     echo "       $0 <source-name> <search-url>" >&2
+    echo "       $0 --resume <source-name>" >&2
 }
+
+resume=0
+if [[ "${1:-}" == "--resume" ]]; then
+    resume=1
+    shift
+fi
 
 if [[ $# -eq 1 ]]; then
     case "$1" in
@@ -20,11 +27,20 @@ if [[ $# -eq 1 ]]; then
             url='https://profiles.uchicago.edu/profiles/search/default.aspx?searchtype=people&classuri=http://xmlns.com/foaf/0.1/Person&searchfor=&perpage=100&offset=0&page='
             ;;
         *)
-            usage
-            exit 2
+            if [[ "$resume" -eq 1 && "$1" =~ ^[[:alnum:]_-]+$ ]]; then
+                source_name="$1"
+                url=""
+            else
+                usage
+                exit 2
+            fi
             ;;
     esac
 elif [[ $# -eq 2 ]]; then
+    if [[ "$resume" -eq 1 ]]; then
+        usage
+        exit 2
+    fi
     source_name="$1"
     url="$2"
     if [[ ! "$source_name" =~ ^[[:alnum:]_-]+$ ]]; then
@@ -41,7 +57,22 @@ else
 fi
 
 rdf_dir="${SCRIPT_DIR}/rdf/${source_name}"
-if [[ -d "$rdf_dir" ]]; then
+csv_file="${SCRIPT_DIR}/links/${source_name}_people_links.csv"
+progress_file="${SCRIPT_DIR}/logs/${source_name}_crawl_progress.log"
+if [[ "$resume" -eq 1 ]]; then
+    if [[ ! -f "$csv_file" || ! -d "$rdf_dir" ]]; then
+        echo "Error: resume requires an existing profile CSV and RDF directory for ${source_name}." >&2
+        exit 1
+    fi
+    mkdir -p "${SCRIPT_DIR}/rdf_archive"
+    archive_dir="$(mktemp -d "${SCRIPT_DIR}/rdf_archive/$(date +%Y%m%d_%H%M%S).XXXXXX")"
+    echo "Backing up existing crawl to ${archive_dir}"
+    cp -Rp "$rdf_dir" "${archive_dir}/${source_name}"
+    cp -p "$csv_file" "${archive_dir}/${source_name}_people_links.csv"
+    if [[ -f "$progress_file" ]]; then
+        cp -p "$progress_file" "${archive_dir}/${source_name}_crawl_progress.log"
+    fi
+elif [[ -d "$rdf_dir" ]]; then
     mkdir -p "${SCRIPT_DIR}/rdf_archive"
     archive_dir="$(mktemp -d "${SCRIPT_DIR}/rdf_archive/$(date +%Y%m%d_%H%M%S).XXXXXX")"
     echo "Archiving previous RDF files to ${archive_dir}/${source_name}"
@@ -58,8 +89,13 @@ else
     python="python3"
 fi
 
-exec "$python" "${SCRIPT_DIR}/GetProfiles.py" \
+set -- \
     --url "$url" \
     --outfile "links/${source_name}_people_links.csv" \
     --rdf_folder "rdf/${source_name}" \
-    --progress-file "logs/${source_name}_crawl_progress.log"
+    --progress-file "logs/${source_name}_crawl_progress.log" \
+    --error-log "logs/${source_name}_invalid_rdf.log"
+if [[ "$resume" -eq 1 ]]; then
+    set -- "$@" --resume
+fi
+exec "$python" "${SCRIPT_DIR}/GetProfiles.py" "$@"
