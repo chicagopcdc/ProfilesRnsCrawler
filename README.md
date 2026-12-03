@@ -36,7 +36,13 @@ python3 GetProfiles.py \
 - It waits 5 seconds between profile downloads to go easy on the server, so a full crawl takes hours.
 - Profiles that fail to download are skipped with a message on stdout. They are not retried.
 
-The committed snapshots were produced this way. To use them instead of re-crawling:
+The committed snapshots were produced this way.
+
+### Where the updated data goes
+
+Updated RDF snapshots are shared in this Box folder: <https://uchicago.app.box.com/folder/412587895085>. Download the files from there before running `LoadToFuseki.py` for a refresh. The zips committed in `rdf/` are only the snapshot as of the last commit and can be out of date.
+
+To use a snapshot instead of re-crawling:
 
 ```bash
 unzip -q rdf/uchicago.zip -d rdf/ && unzip -q rdf/rush.zip -d rdf/
