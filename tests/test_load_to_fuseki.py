@@ -120,7 +120,11 @@ class FailedListTests(unittest.TestCase):
         with mock.patch.object(lf, "make_session", return_value=mock.MagicMock(
                 __enter__=lambda s: session, __exit__=lambda *a: False)), \
              mock.patch.object(lf.time, "sleep"), \
+             mock.patch.object(lf, "load_env_file"), \
+             mock.patch.dict(lf.os.environ, {}, clear=False), \
              mock.patch.object(sys, "argv", ["LoadToFuseki.py", *argv]):
+            for key in ("FUSEKI_USERNAME", "FUSEKI_PASSWORD"):
+                lf.os.environ.pop(key, None)
             try:
                 lf.main()
                 code = 0
