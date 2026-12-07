@@ -6,6 +6,9 @@
 .vscode/
 graphdb.env
 fuseki.env
+rdf/*.zip
+links/*.csv
+rdf_archive/
 
 
 # Byte-compiled / optimized / DLL files
