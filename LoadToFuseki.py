@@ -11,6 +11,21 @@ Docs:
 
 A single requests.Session is reused for all POSTs so that the TCP (and TLS)
 connection is kept alive across files, eliminating per-file handshake overhead.
+
+Batching (--batch-size N, default 1): every POST is one Fuseki (TDB2)
+transaction, and TDB2 never reclaims the index blocks a commit rewrites until
+the database is compacted. Loading thousands of files one by one therefore
+leaves many times the real data size on disk. With N > 1 the script parses N
+RDF/XML files into one graph (rdflib), sends them as a single N-Triples POST,
+and so commits once per batch instead of once per file. Keep a batch small
+enough to finish before any proxy timeout (OpenShift routes cut requests at
+30 s by default); run `POST /$/compact/<dataset>?deleteOld=true` after a very
+large load to reclaim what is left.
+
+Failures: every file that is skipped (does not parse) or fails to upload is
+printed with its reason at the end and written, one path per line, to
+failed-files-<timestamp>.txt (change with --failed-file). Re-submit just those
+with:  python3 LoadToFuseki.py @failed-files-<timestamp>.txt  [same options]
 """
 
 from __future__ import annotations
@@ -20,13 +35,18 @@ import getpass
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
 import requests
 from requests.adapters import HTTPAdapter
 
+from rdf_validation import rdf_problem
+
 RDF_CONTENT_TYPE = "application/rdf+xml"
+NT_CONTENT_TYPE = "application/n-triples"
+DEFAULT_BATCH_SIZE = 1
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 DEFAULT_RETRIES = 3
@@ -128,33 +148,29 @@ def make_session(username: str | None, password: str | None) -> requests.Session
     return session
 
 
-def load_file(
+def post_with_retries(
     session: requests.Session,
-    path: Path,
     url: str,
-    dry_run: bool,
+    body: bytes,
+    content_type: str,
     retries: int = DEFAULT_RETRIES,
 ) -> int:
-    if dry_run:
-        auth_hint = f" (auth: {session.auth[0]})" if session.auth else ""
-        print(f"  POST {url}{auth_hint}  < {path}")
-        return 204
-
+    """POST ``body`` and retry on HTTP 5xx / connection errors. Returns the status code
+    (0 for a connection error that outlasted the retries)."""
     for attempt in range(1, retries + 2):
         try:
-            with open(path, "rb") as f:
-                resp = session.post(
-                    url,
-                    data=f,
-                    headers={"Content-Type": RDF_CONTENT_TYPE},
-                    timeout=60,
-                )
+            resp = session.post(
+                url,
+                data=body,
+                headers={"Content-Type": content_type},
+                timeout=60,
+            )
             code = resp.status_code
         except requests.RequestException as exc:
             code = 0
-            body = str(exc)
+            detail = str(exc)
         else:
-            body = resp.text
+            detail = resp.text
 
         if str(code).startswith("2"):
             if attempt > 1:
@@ -164,7 +180,7 @@ def load_file(
         is_last = attempt == retries + 1
         is_retryable = str(code).startswith("5") or code == 0
         if is_last or not is_retryable:
-            print(f"  FAILED HTTP {code}: {body[:200]}", file=sys.stderr)
+            print(f"  FAILED HTTP {code}: {detail[:200]}", file=sys.stderr)
             return code
 
         wait = RETRY_BACKOFF[min(attempt - 1, len(RETRY_BACKOFF) - 1)]
@@ -177,6 +193,102 @@ def load_file(
     return code  # unreachable
 
 
+def load_file(
+    session: requests.Session,
+    path: Path,
+    url: str,
+    dry_run: bool,
+    retries: int = DEFAULT_RETRIES,
+) -> int:
+    """Upload one RDF/XML file as its own request (one Fuseki transaction)."""
+    if dry_run:
+        auth_hint = f" (auth: {session.auth[0]})" if session.auth else ""
+        print(f"  POST {url}{auth_hint}  < {path}")
+        return 204
+    return post_with_retries(
+        session, url, path.read_bytes(), RDF_CONTENT_TYPE, retries
+    )
+
+
+def build_batch(paths: list[Path]) -> tuple[bytes, list[Path], list[Path]]:
+    """Parse RDF/XML files into one graph and serialize it as N-Triples.
+
+    Each file is parsed on its own, so blank nodes stay distinct between files
+    (concatenating separately converted N-Triples files could make labels
+    collide) and a file that fails to parse adds nothing to the batch.
+    Returns (n-triples bytes, files parsed, files that failed to parse).
+    """
+    from rdflib import Graph  # only needed when batching
+
+    batch = Graph()
+    good: list[Path] = []
+    bad: list[Path] = []
+    for path in paths:
+        part = Graph()
+        try:
+            part.parse(str(path), format="xml")
+        except Exception as exc:  # rdflib raises several parser-specific errors
+            print(f"  PARSE ERROR {path.name}: {str(exc)[:200]}", file=sys.stderr)
+            bad.append(path)
+            continue
+        batch += part
+        good.append(path)
+    return batch.serialize(format="nt").encode("utf-8"), good, bad
+
+
+def _reason(code: int) -> str:
+    return "connection error" if code == 0 else f"HTTP {code}"
+
+
+def load_batch(
+    session: requests.Session,
+    paths: list[Path],
+    url: str,
+    dry_run: bool,
+    retries: int = DEFAULT_RETRIES,
+) -> tuple[int, list[tuple[Path, str]]]:
+    """Upload ``paths`` as a single request.
+
+    Returns (files loaded, [(file, reason), ...] for every file that was skipped
+    or failed), so the caller can report them for re-submission.
+
+    If the server rejects the batch with a 4xx (for example one file produced
+    invalid data), the files are retried one by one so only the bad one fails.
+    A 5xx or connection failure that outlasts the retries marks the whole batch
+    failed; re-run those files afterwards (re-uploading is harmless).
+    """
+    if dry_run:
+        auth_hint = f" (auth: {session.auth[0]})" if session.auth else ""
+        print(f"  POST {url}{auth_hint}  < {len(paths)} files as one batch")
+        return len(paths), []
+
+    body, good, bad = build_batch(paths)
+    failures: list[tuple[Path, str]] = [(p, "does not parse as RDF/XML") for p in bad]
+    if not good:
+        return 0, failures
+
+    code = post_with_retries(session, url, body, NT_CONTENT_TYPE, retries)
+    if str(code).startswith("2"):
+        return len(good), failures
+    if str(code).startswith("4") and len(good) > 1:
+        print("  Batch rejected; retrying its files one by one", file=sys.stderr)
+        ok = 0
+        for path in good:
+            single = load_file(session, path, url, False, retries)
+            if str(single).startswith("2"):
+                ok += 1
+            else:
+                failures.append((path, _reason(single)))
+        return ok, failures
+    failures.extend((p, f"batch failed: {_reason(code)}") for p in good)
+    return 0, failures
+
+
+def write_failed_list(path: Path, failures: list[tuple[Path, str]]) -> None:
+    """One path per line, so it can be passed back as ``@<file>``."""
+    path.write_text("".join(f"{p}\n" for p, _ in failures))
+
+
 def _fmt_duration(seconds: float) -> str:
     m, s = divmod(int(seconds), 60)
     return f"{m}m{s:02d}s" if m else f"{s}s"
@@ -186,7 +298,9 @@ def main() -> None:
     load_env_file(SCRIPT_DIR / "fuseki.env")
 
     parser = argparse.ArgumentParser(
-        description="Load RDF into Apache Jena Fuseki via the Graph Store Protocol."
+        description="Load RDF into Apache Jena Fuseki via the Graph Store Protocol.",
+        # `LoadToFuseki.py @failed-files-....txt` loads the files a previous run listed
+        fromfile_prefix_chars="@",
     )
     parser.add_argument(
         "paths",
@@ -239,10 +353,34 @@ def main() -> None:
         "--clear-all", action="store_true",
         help="Clear all graphs in the dataset before importing",
     )
+    parser.add_argument(
+        "-B", "--batch-size",
+        type=int,
+        default=int(os.environ.get("FUSEKI_BATCH_SIZE", DEFAULT_BATCH_SIZE)),
+        help=(
+            "Files per request (default: $FUSEKI_BATCH_SIZE or "
+            f"{DEFAULT_BATCH_SIZE}). Above 1 the files are merged into one "
+            "N-Triples POST (needs rdflib), which commits one Fuseki transaction "
+            "per batch instead of per file and avoids most on-disk waste. "
+            "Keep each batch under ~30 s if you go through an OpenShift route."
+        ),
+    )
+    parser.add_argument(
+        "--failed-file",
+        type=Path,
+        default=None,
+        help=(
+            "Where to list files that were skipped or failed (default: "
+            "failed-files-<timestamp>.txt in the current directory, written only "
+            "when something failed). Re-submit them with @<that file>."
+        ),
+    )
     args = parser.parse_args()
 
     if not args.dataset:
         parser.error("dataset name is required (-d / --dataset or FUSEKI_DATASET)")
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
 
     clearing = args.clear_target or args.clear_all
     if clearing:
@@ -276,10 +414,11 @@ def main() -> None:
     if clearing:
         for path in files:
             try:
-                with path.open("rb"):
-                    pass
+                problem = rdf_problem(path)
             except OSError as exc:
                 raise SystemExit(f"Cannot clear: cannot read {path}: {exc}") from exc
+            if problem is not None:
+                raise SystemExit(f"Cannot clear with invalid RDF/XML {path}: {problem}")
 
     username, password = resolve_credentials(args.username, args.password)
 
@@ -292,6 +431,7 @@ def main() -> None:
     print(f"Auth:    {username if username else '(none)'}")
     print(f"Files:   {total}")
     print(f"Retries: {args.retries} on HTTP 5xx")
+    print(f"Batch:   {args.batch_size} file(s) per request")
     print()
 
     if clearing:
@@ -308,7 +448,7 @@ def main() -> None:
                 raise SystemExit("Clear cancelled; no data was changed.")
 
     ok = 0
-    fail = 0
+    failures: list[tuple[Path, str]] = []
     start = time.monotonic()
 
     with make_session(username, password) as session:
@@ -317,25 +457,51 @@ def main() -> None:
                 session, args.base_url, args.dataset, args.graph,
                 args.clear_all, args.dry_run,
             )
-        for i, path in enumerate(files, start=1):
-            pct = i * 100 // total
+        for first in range(0, total, args.batch_size):
+            chunk = files[first:first + args.batch_size]
+            done = first + len(chunk)
+            pct = done * 100 // total
             elapsed = time.monotonic() - start
             eta = ""
-            if i > 1:
-                rate = (i - 1) / elapsed
-                remaining = (total - i) / rate
+            if first > 0:
+                rate = first / elapsed
+                remaining = (total - done) / rate
                 eta = f"  eta {_fmt_duration(remaining)}"
-            print(f"[{i}/{total}] ({pct}%){eta}  {path.name}")
-            code = load_file(session, path, url, args.dry_run, args.retries)
-            if str(code).startswith("2"):
-                ok += 1
+            if args.batch_size == 1:
+                print(f"[{done}/{total}] ({pct}%){eta}  {chunk[0].name}")
+                code = load_file(session, chunk[0], url, args.dry_run, args.retries)
+                if str(code).startswith("2"):
+                    ok += 1
+                else:
+                    failures.append((chunk[0], _reason(code)))
             else:
-                fail += 1
+                print(
+                    f"[{done}/{total}] ({pct}%){eta}  "
+                    f"batch of {len(chunk)}: {chunk[0].name} .. {chunk[-1].name}"
+                )
+                n_ok, n_failed = load_batch(
+                    session, chunk, url, args.dry_run, args.retries
+                )
+                ok += n_ok
+                failures.extend(n_failed)
 
     elapsed = time.monotonic() - start
     print()
-    print(f"Done in {_fmt_duration(elapsed)}. succeeded={ok} failed={fail} total={total}")
-    if fail:
+    print(
+        f"Done in {_fmt_duration(elapsed)}. "
+        f"succeeded={ok} failed={len(failures)} total={total}"
+    )
+    if failures:
+        failed_file = args.failed_file or Path(
+            f"failed-files-{datetime.now():%Y%m%d-%H%M%S}.txt"
+        )
+        write_failed_list(failed_file, failures)
+        print()
+        print(f"{len(failures)} file(s) were skipped or failed:", file=sys.stderr)
+        for path, reason in failures:
+            print(f"  {path}  ({reason})", file=sys.stderr)
+        print(f"\nList written to {failed_file}. Re-submit them with:", file=sys.stderr)
+        print(f"  python3 LoadToFuseki.py @{failed_file} [same options]", file=sys.stderr)
         raise SystemExit(1)
 
 

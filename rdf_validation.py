@@ -49,12 +49,13 @@ def iri_problem(iri: str) -> str | None:
         return "bad %-escape"
     try:
         parts = urlsplit(iri)
+        hostname = parts.hostname
         _ = parts.port
     except ValueError:
         return "malformed authority"
     if not parts.scheme:
         return "not absolute (no scheme)"
-    if parts.scheme in ("http", "https") and not parts.netloc:
+    if parts.scheme in ("http", "https") and not hostname:
         return "empty host"
     return None
 
@@ -62,10 +63,7 @@ def iri_problem(iri: str) -> str | None:
 def rdf_problem(source: bytes | Path) -> str | None:
     """Why the RDF/XML in *source* (bytes or a file path) should not be loaded, or None when it
     is fine: it does not parse, it has no triples, it holds a bad IRI, or rdflib warned about it."""
-    try:
-        data = source.read_bytes() if isinstance(source, Path) else source
-    except OSError as exc:
-        return f"cannot read file: {exc}"
+    data = source.read_bytes() if isinstance(source, Path) else source
     graph = Graph()
     with _collect_rdflib_warnings() as warnings:
         try:

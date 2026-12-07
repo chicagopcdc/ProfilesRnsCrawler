@@ -49,7 +49,14 @@ class FusekiWrapperTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.rdf = Path(self.temp.name) / "one.rdf"
-        self.rdf.write_text("<rdf/>", encoding="utf-8")
+        self.rdf.write_text(
+            '<?xml version="1.0"?>\n'
+            '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="https://example.org/profile/1">'
+            '<rdf:type rdf:resource="https://example.org/Profile"/>'
+            '</rdf:Description></rdf:RDF>\n',
+            encoding="utf-8",
+        )
         self.env = os.environ.copy()
         self.env.update({
             "FUSEKI_BASE_URL": f"http://127.0.0.1:{self.server.server_port}",
@@ -140,6 +147,15 @@ class FusekiWrapperTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Cannot clear", result.stderr)
                 self.assertEqual(FusekiHandler.requests_seen, [])
+
+    def test_malformed_rdf_prevents_clear_or_upload(self):
+        self.rdf.write_text("<broken", encoding="utf-8")
+
+        result = self.run_wrapper("--clear-all", confirmation="CLEAR\n")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot clear with invalid RDF/XML", result.stderr)
+        self.assertEqual(FusekiHandler.requests_seen, [])
 
 
 if __name__ == "__main__":

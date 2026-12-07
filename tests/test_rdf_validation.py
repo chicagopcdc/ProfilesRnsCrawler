@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rdf_validation import iri_problem, rdf_problem
@@ -31,7 +32,14 @@ class RdfProblemTests(unittest.TestCase):
             path = Path(tmp) / "1.rdf"
             path.write_bytes(rdf())
             self.assertIsNone(rdf_problem(path))
-            self.assertIn("cannot read", rdf_problem(Path(tmp) / "missing.rdf"))
+            with self.assertRaises(FileNotFoundError):
+                rdf_problem(Path(tmp) / "missing.rdf")
+
+    def test_read_errors_propagate(self):
+        path = Path("unreadable.rdf")
+        with patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(PermissionError, "denied"):
+                rdf_problem(path)
 
     def test_malformed_and_non_rdf_xml_are_rejected(self):
         self.assertIn("not valid RDF/XML", rdf_problem(b"<broken"))
@@ -57,6 +65,8 @@ class RdfProblemTests(unittest.TestCase):
         self.assertEqual(iri_problem("https://example.org/100%"), "bad %-escape")
         self.assertIsNone(iri_problem("https://example.org/100%25"))
         self.assertEqual(iri_problem("https:///x"), "empty host")
+        self.assertEqual(iri_problem("https://:443/x"), "empty host")
+        self.assertEqual(iri_problem("https://user@/x"), "empty host")
         self.assertEqual(iri_problem("https://[broken"), "malformed authority")
         self.assertEqual(iri_problem("https://example.org:not-a-port"), "malformed authority")
 

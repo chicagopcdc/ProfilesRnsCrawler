@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import GetProfiles
+import find_invalid_rdf_iris
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -156,6 +157,29 @@ class CrawlResumeTests(unittest.TestCase):
                 GetProfiles.save_rdf(path, b"<rdf/>")
         self.assertEqual(path.read_text(), "<broken")
         self.assertEqual({item.name for item in self.rdf.iterdir()}, {"1.rdf", "2.rdf"})
+
+    def test_read_error_during_resume_preserves_existing_file(self):
+        path = self.rdf / "2.rdf"
+        args = [
+            "GetProfiles.py", "--resume", "--outfile", str(self.csv),
+            "--rdf_folder", str(self.rdf), "--progress-file", str(self.log),
+            "--error-log", str(self.error_log),
+        ]
+        with patch.object(sys, "argv", args), \
+             patch.object(GetProfiles, "rdf_problem", side_effect=PermissionError("denied")), \
+             self.assertRaisesRegex(PermissionError, "denied"):
+            GetProfiles.main()
+        self.assertEqual(path.read_text(), "<broken")
+
+    def test_read_error_during_cleanup_preserves_existing_file(self):
+        path = self.rdf / "2.rdf"
+        with patch.object(
+            find_invalid_rdf_iris,
+            "rdf_problem",
+            side_effect=PermissionError("denied"),
+        ), self.assertRaisesRegex(PermissionError, "denied"):
+            find_invalid_rdf_iris.process_files(self.rdf, dry_run=False)
+        self.assertEqual(path.read_text(), "<broken")
 
     def test_wrapper_snapshots_before_resume(self):
         shutil.copy2(ROOT / "crawl_profiles.sh", self.root / "crawl_profiles.sh")
