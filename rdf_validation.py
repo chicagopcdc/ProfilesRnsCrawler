@@ -47,7 +47,11 @@ def iri_problem(iri: str) -> str | None:
         return "illegal character"
     if _BAD_PERCENT_ESCAPE.search(iri):
         return "bad %-escape"
-    parts = urlsplit(iri)
+    try:
+        parts = urlsplit(iri)
+        _ = parts.port
+    except ValueError:
+        return "malformed authority"
     if not parts.scheme:
         return "not absolute (no scheme)"
     if parts.scheme in ("http", "https") and not parts.netloc:

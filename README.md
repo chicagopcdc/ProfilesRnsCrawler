@@ -20,20 +20,14 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-The RDF validation script uses `rdflib`, which is not included in
-`requirements.txt`. Install it separately if you plan to use that script:
-
-```bash
-python -m pip install rdflib
-```
-
 ## Crawl profiles and download RDF
 
 `crawl_profiles.sh` runs `GetProfiles.py` for Rush, UChicago, or another
-compatible ProfilesRNS site. It moves an existing RDF folder for the selected
-source into a uniquely named folder under `rdf_archive/`, creates a fresh
-empty RDF folder, and then starts the crawl. Keeping archives outside `rdf/`
-means recursive loader commands won't include old RDF files.
+compatible ProfilesRNS site. It moves existing RDF files and profile/progress
+metadata for the selected source into a uniquely named folder under
+`rdf_archive/`, creates a fresh empty RDF folder, and then starts the crawl.
+Keeping archives outside `rdf/` means recursive loader commands won't include
+old RDF files.
 
 ```bash
 ./crawl_profiles.sh rush
@@ -69,10 +63,9 @@ then run:
 
 Resume copies the current RDF directory, profile CSV, and progress log (if
 present) into a new `rdf_archive/` folder before making changes. It uses the
-existing CSV rather than fetching search pages again, keeps well-formed XML
-files in `rdf/rush/`, and retries missing or malformed XML files, including
-previously failed downloads. This checks XML syntax, not whether the RDF is
-semantically valid or up to date. A saved CSV and RDF directory are required.
+existing CSV rather than fetching search pages again, keeps valid RDF files in
+`rdf/rush/`, and retries missing or invalid RDF/XML files, including previously
+failed downloads. A saved CSV and RDF directory are required.
 Use `--resume <source-name>` for another source, including custom sources;
 the CSV determines the URLs, so no search URL is needed. The progress log is
 appended to on resume. Do not run two crawlers for the same source at once.

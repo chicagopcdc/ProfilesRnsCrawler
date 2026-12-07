@@ -72,11 +72,19 @@ if [[ "$resume" -eq 1 ]]; then
     if [[ -f "$progress_file" ]]; then
         cp -p "$progress_file" "${archive_dir}/${source_name}_crawl_progress.log"
     fi
-elif [[ -d "$rdf_dir" ]]; then
+elif [[ -d "$rdf_dir" || -f "$csv_file" || -f "$progress_file" ]]; then
     mkdir -p "${SCRIPT_DIR}/rdf_archive"
     archive_dir="$(mktemp -d "${SCRIPT_DIR}/rdf_archive/$(date +%Y%m%d_%H%M%S).XXXXXX")"
-    echo "Archiving previous RDF files to ${archive_dir}/${source_name}"
-    mv "$rdf_dir" "${archive_dir}/${source_name}"
+    echo "Archiving previous crawl state to ${archive_dir}"
+    if [[ -d "$rdf_dir" ]]; then
+        mv "$rdf_dir" "${archive_dir}/${source_name}"
+    fi
+    if [[ -f "$csv_file" ]]; then
+        mv "$csv_file" "${archive_dir}/${source_name}_people_links.csv"
+    fi
+    if [[ -f "$progress_file" ]]; then
+        mv "$progress_file" "${archive_dir}/${source_name}_crawl_progress.log"
+    fi
 fi
 
 mkdir -p "$rdf_dir" "${SCRIPT_DIR}/links" "${SCRIPT_DIR}/logs"

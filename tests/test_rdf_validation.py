@@ -57,6 +57,14 @@ class RdfProblemTests(unittest.TestCase):
         self.assertEqual(iri_problem("https://example.org/100%"), "bad %-escape")
         self.assertIsNone(iri_problem("https://example.org/100%25"))
         self.assertEqual(iri_problem("https:///x"), "empty host")
+        self.assertEqual(iri_problem("https://[broken"), "malformed authority")
+        self.assertEqual(iri_problem("https://example.org:not-a-port"), "malformed authority")
+
+    def test_malformed_iri_does_not_crash_rdf_validation(self):
+        self.assertIn(
+            "malformed authority",
+            rdf_problem(rdf(resource="https://[broken")),
+        )
 
 
 if __name__ == "__main__":

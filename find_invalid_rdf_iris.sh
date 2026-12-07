@@ -14,11 +14,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RDF_ROOT="${SCRIPT_DIR}/rdf"
-VENV_DIR="${SCRIPT_DIR}/venv"
-
-# Activate venv if present
-if [ -d "${VENV_DIR}" ]; then
-    source "${VENV_DIR}/bin/activate"
+if [[ -x "${SCRIPT_DIR}/.venv/bin/python" ]]; then
+    python="${SCRIPT_DIR}/.venv/bin/python"
+elif [[ -x "${SCRIPT_DIR}/venv/bin/python" ]]; then
+    python="${SCRIPT_DIR}/venv/bin/python"
+else
+    python="python3"
 fi
 
 TARGET_SUBFOLDER=""
@@ -47,6 +48,6 @@ for dir in "${DIRS[@]}"; do
         continue
     fi
     echo "=== Processing: $dir ==="
-    python3 "${SCRIPT_DIR}/find_invalid_rdf_iris.py" --dir "$dir" ${DELETE_FLAG:+"$DELETE_FLAG"}
+    "$python" "${SCRIPT_DIR}/find_invalid_rdf_iris.py" --dir "$dir" ${DELETE_FLAG:+"$DELETE_FLAG"}
     echo ""
 done

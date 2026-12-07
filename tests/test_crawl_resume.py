@@ -187,6 +187,7 @@ class CrawlResumeTests(unittest.TestCase):
         python.chmod(0o755)
         env = os.environ.copy()
         env["TEST_ARGS"] = str(self.root / "args")
+        original_csv = self.csv.read_bytes()
         result = subprocess.run(
             ["/bin/bash", str(self.root / "crawl_profiles.sh"), "rush"],
             env=env, text=True, capture_output=True,
@@ -194,8 +195,62 @@ class CrawlResumeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         archive = next((self.root / "rdf_archive").iterdir())
         self.assertEqual((archive / "rush" / "1.rdf").read_text(), VALID_RDF)
+        self.assertEqual((archive / "rush_people_links.csv").read_bytes(), original_csv)
         self.assertFalse((self.rdf / "1.rdf").exists())
+        self.assertFalse(self.csv.exists())
         self.assertNotIn("--resume", (self.root / "args").read_text().splitlines())
+
+    def test_validation_wrapper_prefers_dot_venv(self):
+        shutil.copy2(ROOT / "find_invalid_rdf_iris.sh", self.root / "find_invalid_rdf_iris.sh")
+        shutil.copy2(
+            ROOT / "find_invalid_rdf_iris.py",
+            self.root / "find_invalid_rdf_iris.py",
+        )
+        shutil.copy2(ROOT / "rdf_validation.py", self.root / "rdf_validation.py")
+        bin_dir = self.root / ".venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        python = bin_dir / "python"
+        python.write_text(
+            '#!/bin/sh\n'
+            'printf "%s\\n" "$@" > "$TEST_ARGS"\n'
+        )
+        python.chmod(0o755)
+        env = os.environ.copy()
+        env["TEST_ARGS"] = str(self.root / "args")
+        result = subprocess.run(
+            ["/bin/bash", str(self.root / "find_invalid_rdf_iris.sh"), "rush"],
+            env=env, text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (self.root / "args").read_text().splitlines(),
+            [
+                str(self.root / "find_invalid_rdf_iris.py"),
+                "--dir",
+                str(self.rdf),
+            ],
+        )
+
+    def test_fresh_wrapper_archives_stale_csv_without_rdf_directory(self):
+        shutil.copy2(ROOT / "crawl_profiles.sh", self.root / "crawl_profiles.sh")
+        shutil.rmtree(self.rdf)
+        bin_dir = self.root / ".venv" / "bin"
+        bin_dir.mkdir(parents=True)
+        python = bin_dir / "python"
+        python.write_text('#!/bin/sh\nexit 0\n')
+        python.chmod(0o755)
+        original_csv = self.csv.read_bytes()
+
+        result = subprocess.run(
+            ["/bin/bash", str(self.root / "crawl_profiles.sh"), "rush"],
+            text=True, capture_output=True,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archive = next((self.root / "rdf_archive").iterdir())
+        self.assertEqual((archive / "rush_people_links.csv").read_bytes(), original_csv)
+        self.assertFalse(self.csv.exists())
+        self.assertTrue(self.rdf.is_dir())
 
     def test_wrapper_requires_existing_state(self):
         shutil.copy2(ROOT / "crawl_profiles.sh", self.root / "crawl_profiles.sh")
