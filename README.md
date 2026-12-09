@@ -1,14 +1,12 @@
 # ProfilesRnsCrawler
 
-Tools that collect researcher profiles from [ProfilesRNS](https://profiles.catalyst.harvard.edu/) sites as RDF/XML and load them into a triple store. The data feeds the Julian platform, which is deployed from [julian-openshift](https://github.com/chicagopcdc/julian-openshift).
+Loaders and snapshots of researcher profile data from [ProfilesRNS](https://profiles.catalyst.harvard.edu/) sites (RDF/XML), for the Julian platform that is deployed from [julian-openshift](https://github.com/chicagopcdc/julian-openshift). **The crawl itself now lives in julian-openshift** (see [Producing the data](#producing-the-data-crawl)); this repository holds the triple-store loaders and the committed snapshots.
 
 | Path | What it is |
 |---|---|
-| `GetProfiles.py` | CLI: crawls a ProfilesRNS people search and downloads one `.rdf` file per profile |
-| `ProfilesRnsCrawler.py` | The crawler class `GetProfiles.py` uses (search pages with BeautifulSoup, then the profile RDF) |
 | `LoadToFuseki.py` | Loads RDF files into Apache Jena Fuseki (what Julian uses) |
 | `LoadToGraphDB.py` | Loads RDF files into GraphDB (alternative store; not used by the deployed stack) |
-| `links/` | Profile lists written by the crawler (`name,link,rdf_link`), one CSV per institution |
+| `links/` | Profile lists from the earlier crawl (`name,link,rdf_link`), one CSV per institution |
 | `rdf/uchicago.zip`, `rdf/rush.zip` | Committed snapshots of the downloaded RDF, one file per researcher (about 4,970 files in total) |
 | `fuseki.env.example`, `graphdb.env.example` | Templates for the loaders' settings |
 
@@ -23,20 +21,11 @@ pip install -r requirements.txt        # or: uv sync (includes rdflib, needed fo
 
 ## Producing the data (crawl)
 
-```bash
-mkdir -p rdf/rush
-python3 GetProfiles.py \
-  --url "https://profiles.rush.edu/search/default.aspx?searchtype=people&classuri=http://xmlns.com/foaf/0.1/Person&searchfor=&perpage=100&offset=0&page=" \
-  --outfile links/rush_people_links.csv \
-  --rdf_folder rdf/rush
-```
+The crawl runs as a scheduled job in the Julian OpenShift namespace (monthly by default, configurable), and is documented in the
+[julian-openshift README](https://github.com/chicagopcdc/julian-openshift#profiles-crawler-scheduled-rdf-pull). It writes each run to a volume; copy a run out with
+`profiles-crawler/export-rdf.sh` in that repository. The result is `uchicago/` and `rush/` folders that load with `LoadToFuseki.py` as described below.
 
-- `--url` is the people-search URL **ending in `page=`**. The crawler appends the page number and reads the total from the page. Other ProfilesRNS sites use the same pattern with their own host and path.
-- `--outfile` and `--rdf_folder` are resolved relative to the script's directory. The RDF folder must already exist.
-- It waits 5 seconds between profile downloads to go easy on the server, so a full crawl takes hours.
-- Profiles that fail to download are skipped with a message on stdout. They are not retried.
-
-The committed snapshots were produced this way.
+The earlier `GetProfiles.py` and `ProfilesRnsCrawler.py` were removed from this repository when the job was added. They are in the git history (before the commit that removed them) if you need them. The committed snapshots in `rdf/` were produced with them.
 
 ### Where the updated data goes
 
